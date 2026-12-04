@@ -17,9 +17,11 @@ them are dry runs unless ``apply=True``.
   hash in its run manifest, and all of its index entries. Sweep CSVs are history and stay.
 * :func:`rebuild`: regenerate sidecars and index entries from the ``run_manifest.json`` files
   under output roots, reconciling with what exists (replaces ``index backfill``,
-  which rebuilt the index only).
+  which rebuilt the index only), and record the parent dirs the runs were found in
+  (:meth:`~config_ledger.store.Ledger.register_output_dir`) so ``config-ledger runs`` finds them.
 
-Status (2026-10-17): introduced. 2026-10-18: ``rebuild``.
+Status (2026-10-17): introduced. 2026-10-18: ``rebuild``. 2026-12-04: ``rebuild`` records
+output dirs.
 """
 
 from __future__ import annotations
@@ -343,7 +345,23 @@ def rebuild(ledger: Ledger, roots: Iterable[str | os.PathLike[str]],
                                     + ", ".join(places[(run.namespace, run.folder_id)])))
             continue
         outcomes.extend(_rebuild_run(ledger, run, owners, apply))
+    unique = [r for r in runs if len(places[(r.namespace, r.folder_id)]) == 1]
+    outcomes.extend(_output_dirs(ledger, unique, apply))
     outcomes.extend(_orphans(ledger, namespaces, seen))
+    return outcomes
+
+
+def _output_dirs(ledger: Ledger, runs: Sequence[_RunManifest], apply: bool) -> list[Outcome]:
+    """Record the parent dir of every run found, for namespaces older than the registry or
+    outputs that moved. Dirs that no longer exist are left in it: listing skips them."""
+    outcomes = []
+    for namespace, parent in sorted({(r.namespace, str(Path(r.folder).parent)) for r in runs}):
+        if Path(parent) in ledger.output_dirs(namespace):
+            continue
+        if apply:
+            ledger.register_output_dir(namespace, parent)
+        outcomes.append(Outcome(ADDED if apply else WOULD_ADD, namespace, "", parent,
+                                "output dir registry"))
     return outcomes
 
 

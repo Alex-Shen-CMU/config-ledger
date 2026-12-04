@@ -24,7 +24,8 @@ Keep one shared ledger root per cluster, outside any checkout, so every worktree
 | `<root>/<namespace>/<hash[:2]>/<hash>.json` | Sidecar: this config owns this folder. Insert-only. |
 | `<root>/<namespace>/_versions/<_target_>/<version>/{fresh,stale,migrated}/` | Version index: every run under every `(class, version)` it uses. |
 | `<root>/sweeps/<namespace>/<sweep>/<timestamp>.csv` | Sweep manifest: one row per grid point, every sweeper param plus `folder_id` (every job override too with `hydra.launcher.overrides_to_manifest=true`). `<sweep>` is the choice of the `ledger.sweep_group` config group (default `sweep`). Written at submission by the config-ledger launchers only. |
-| `<outputs>/<uuid>/` | Opaque output folders, each with `run_manifest.json` (every hash resolving to it). `config-ledger rebuild --root <outputs>` regenerates the ledger from these. |
+| `<root>/<namespace>/_output_dirs/` | The parent dirs the namespace created output folders in (how `config-ledger runs` finds runs). |
+| `<outputs>/<uuid>/` | Opaque output folders, each with `run_manifest.json` (every hash resolving to it, the run's `labels` and `created`). `config-ledger rebuild --root <outputs>` regenerates the ledger from these. |
 
 **A sidecar or CSV row doesn't mean the run finished.** Folder ids are claimed eagerly. Judge completion from the run's own artifacts. Declare that rule once in a `RunStatus` subclass registered for the namespace, which `hydra.launcher.skip_finished=true` also uses.
 
@@ -32,6 +33,14 @@ Keep one shared ledger root per cluster, outside any checkout, so every worktree
 
 - Sweep results: read the sweep's CSV (`config_ledger.hydra.sweeps.load_sweep`, or any CSV reader) and join on `folder_id`.
 - One config: `config-ledger lookup --config-dir <conf> --config-name <entrypoint> [--setup <module>:<fn>] [overrides] [-m]` prints the folder id, or one line per grid point with `MISSING` for misses. For an already composed config: `config-ledger lookup --ledger $LEDGER --namespace <namespace> <config.yaml|.json>`. It's read-only and never allocates. It exits 0 when a folder is found, 1 when none is and 2 on error.
+
+- Runs by label, class, value or date: `config-ledger runs --ledger $LEDGER [--namespace <namespace>] [--every-label L] [--any-label L] [--no-label L] [--target <Class> [--version V]] [--where '<Root.path.field>=v1,v2'|'<key glob>=lo:hi'] [--since D] [--until D] [--sweep <sweep>] [--invert] [--json]` prints one output folder per line.
+
+## Labels and cleanup
+
+- Labels are tags in each run's `run_manifest.json` (letters, digits, `_`, `-`, inner spaces), independent of `fresh`/`stale`/`migrated`. Set at run time with a top-level `run_labels: [...]` config key or `resolve_output_folder(..., additional_run_labels=[...])`; both only add.
+- `config-ledger label [filters] --add L --remove L [--apply]` and `config-ledger delete [filters] [--invert] [--apply]` take the same filters as `runs`. Both are dry runs without `--apply`; `delete --apply` asks for confirmation.
+- **Never `delete` (or pass `--yes`) without asking the user**, and say which runs a filter selects first (`config-ledger runs ...`). `--invert` deletes everything in scope that does *not* match. Deleting upstream runs (e.g. `train`) leaves downstream runs that consumed them; the ledger doesn't track that.
 
 ## Changing a config class
 

@@ -166,7 +166,7 @@ def test_purge_stale_dry_run_names_the_cause_then_deletes_all(ledger, tmp_path, 
     assert f"because: {Trainer._target_} @ Trainer:1 [stale] at Method.trainer" in out
     assert folder.exists()
 
-    assert _cli(ledger, "purge-stale", "--apply") == 0
+    assert _cli(ledger, "purge-stale", "--apply", "--yes") == 0
     assert not folder.exists()
     assert not ledger.sidecar_path("train", entry.hash).exists()
     # Every entry goes, including the run's still-fresh Method:1 entry.
