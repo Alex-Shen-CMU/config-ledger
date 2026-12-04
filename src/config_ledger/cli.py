@@ -5,7 +5,11 @@
     config-ledger versions     --ledger <root> [selection]
     config-ledger mark-stale   --ledger <root> [selection] [--apply]
     config-ledger upgrade      --ledger <root> [selection] [--include-stale] [--apply]
-    config-ledger purge-stale  --ledger <root> [selection] [--apply]
+    config-ledger purge-stale  --ledger <root> [selection] [--apply [--yes]]
+    config-ledger runs         --ledger <root> [filters] [--invert] [--json]
+    config-ledger label        --ledger <root> [filters] [--invert] (--add L | --remove L)...
+                               [--apply]
+    config-ledger delete       --ledger <root> [filters] [--invert] [--apply [--yes]]
     config-ledger rebuild      --ledger <root> --root <outputs> [--root ...] [--namespace NS ...]
                                [--apply]
     config-ledger dump-configs --setup MODULE:FUNC [--setup ...] --out DIR [--check]
@@ -14,6 +18,15 @@ Everything but ``versions`` and ``lookup`` is a dry run unless ``--apply`` is gi
 is a full ``_target_`` or a class name; a version is a full chain (``Trainer:1|Gold:2``) or the leaf
 class's integer version. Selection: ``[--namespace NS ...] [--target T ...] [--version V ...]``.
 See :mod:`config_ledger.maintenance`.
+
+``runs`` / ``label`` / ``delete`` act on the runs a filter selects (``--invert``: the runs in
+scope it does not select). Filters, ANDed: ``[--namespace NS ...] [--root DIR ...]`` (scope;
+``--root`` walks DIR for run manifests instead of using the namespace's recorded output dirs),
+``--every-label L`` / ``--any-label L`` / ``--no-label L`` (repeatable), ``--target T``
+``--version V`` (the run's current config), ``--where KEY=v1,v2`` / ``--where KEY=lo:hi``
+(flat row key or glob; repeatable), ``--since DATE`` / ``--until DATE`` (creation time, ISO,
+UTC, inclusive), ``--sweep NAME`` (extra ``[hydra]``, one ``--namespace``). Anything that
+deletes runs asks for confirmation unless ``--yes``. See :mod:`config_ledger.runs`.
 
 ``rebuild`` regenerates sidecars and version index entries from the ``run_manifest.json`` files
 under the output roots, after losing the ledger or moving it or the outputs. It never
@@ -38,9 +51,10 @@ import argparse
 import json
 import os
 import sys
+import warnings
 from collections.abc import Sequence
 
-from config_ledger import maintenance
+from config_ledger import maintenance, runs
 from config_ledger.lookup import LookupResult, load_config_file, lookup
 from config_ledger.store import Ledger
 
@@ -95,9 +109,104 @@ def _upgrade(args: argparse.Namespace) -> int:
     return 0
 
 
+def _confirm(outcomes: list[maintenance.Outcome], what: str, yes: bool) -> bool:
+    """List the runs and ask; True to go ahead. No input (not a terminal) means no."""
+    if not outcomes:
+        return True
+    for item in outcomes:
+        print(f"  {item.namespace}/{item.folder_id}  {item.output_folder}")
+    if yes:
+        return True
+    try:
+        answer = input(f"{what} {len(outcomes)} run(s)? [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() in ("y", "yes"):
+        return True
+    print("Aborted; nothing was deleted.")
+    return False
+
+
 def _purge_stale(args: argparse.Namespace) -> int:
-    outcomes = maintenance.purge_stale(Ledger(args.ledger), _selection(args), apply=args.apply)
+    ledger, selection = Ledger(args.ledger), _selection(args)
+    if args.apply and not _confirm(maintenance.purge_stale(ledger, selection), "Purge", args.yes):
+        return 1
+    outcomes = maintenance.purge_stale(ledger, selection, apply=args.apply)
     _print_outcomes(outcomes, args.apply, {maintenance.WOULD_PURGE})
+    return 0
+
+
+def _run_filter(args: argparse.Namespace) -> runs.RunFilter:
+    sweep_ids = None
+    if args.sweep is not None:
+        if not args.namespace or len(args.namespace) != 1:
+            raise ValueError("--sweep needs exactly one --namespace")
+        try:
+            from config_ledger.hydra.sweeps import sweep_folder_ids
+        except ImportError as exc:
+            raise ImportError("--sweep needs Hydra: pip install 'config-ledger[hydra]'") from exc
+        sweep_ids = sweep_folder_ids(Ledger(args.ledger), args.namespace[0], args.sweep)
+    return runs.RunFilter(
+        namespaces=args.namespace or (),
+        every_labels=args.every_label or (), any_labels=args.any_label or (),
+        no_labels=args.no_label or (),
+        targets=args.target or (), versions=args.version or (),
+        where=[runs.parse_where(w) for w in args.where or ()],
+        since=None if args.since is None else runs.parse_date(args.since),
+        until=None if args.until is None else runs.parse_date(args.until, end=True),
+        sweep_folder_ids=sweep_ids,
+    )
+
+
+def _runs_command(func):
+    """Run a runs/label/delete command: label warnings as ``warning:`` lines, errors as
+    message and exit 2."""
+    def wrapped(args: argparse.Namespace) -> int:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", runs.LabelWarning)
+            try:
+                code = func(args, Ledger(args.ledger), _run_filter(args))
+            except Exception as exc:  # a CLI reports every failure the same way: message, exit 2
+                print(f"config-ledger {args.command}: {type(exc).__name__}: {exc}",
+                      file=sys.stderr)
+                return 2
+        for warning in caught:
+            if issubclass(warning.category, runs.LabelWarning):
+                print(f"warning: {warning.message}", file=sys.stderr)
+            else:
+                warnings.showwarning(warning.message, warning.category, warning.filename,
+                                     warning.lineno)
+        return code
+    return wrapped
+
+
+@_runs_command
+def _runs(args: argparse.Namespace, ledger: Ledger, run_filter: runs.RunFilter) -> int:
+    found = runs.find_runs(ledger, run_filter, invert=args.invert, roots=args.root or ())
+    if args.json:
+        print(json.dumps([run.to_json() for run in found], indent=2))
+    else:
+        for run in found:
+            print(run.output_folder)
+    return 0
+
+
+@_runs_command
+def _label(args: argparse.Namespace, ledger: Ledger, run_filter: runs.RunFilter) -> int:
+    outcomes = runs.label_runs(ledger, run_filter, add=args.add or (), remove=args.remove or (),
+                               invert=args.invert, apply=args.apply, roots=args.root or ())
+    _print_outcomes(outcomes, args.apply, {runs.WOULD_LABEL})
+    return 0
+
+
+@_runs_command
+def _delete(args: argparse.Namespace, ledger: Ledger, run_filter: runs.RunFilter) -> int:
+    kwargs = {"invert": args.invert, "roots": args.root or ()}
+    if args.apply and not _confirm(runs.delete_runs(ledger, run_filter, **kwargs), "Delete",
+                                   args.yes):
+        return 1
+    outcomes = runs.delete_runs(ledger, run_filter, apply=args.apply, **kwargs)
+    _print_outcomes(outcomes, args.apply, {runs.WOULD_DELETE})
     return 0
 
 
@@ -205,6 +314,35 @@ def _add_selection(p: argparse.ArgumentParser, apply: bool = True) -> None:
         p.add_argument("--apply", action="store_true", help="make the changes (default: dry run)")
 
 
+def _add_filters(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--ledger", required=True, help="ledger root directory")
+    p.add_argument("--namespace", action="append", help="namespace (repeatable; default: all)")
+    p.add_argument("--root", action="append",
+                   help="walk this dir for run manifests instead of the namespace's recorded "
+                        "output dirs (repeatable)")
+    p.add_argument("--every-label", action="append", metavar="LABEL",
+                   help="run has all of these labels (repeatable)")
+    p.add_argument("--any-label", action="append", metavar="LABEL",
+                   help="run has at least one of these labels (repeatable)")
+    p.add_argument("--no-label", action="append", metavar="LABEL",
+                   help="run has none of these labels (repeatable)")
+    p.add_argument("--target", action="append",
+                   help="run's current config uses this class: _target_ or class name "
+                        "(repeatable)")
+    p.add_argument("--version", action="append",
+                   help="... at this version chain or leaf version number (repeatable)")
+    p.add_argument("--where", action="append", metavar="KEY=V1,V2|KEY=LO:HI",
+                   help="row value in a list, or a number in an inclusive range; KEY is a flat "
+                        "row key or glob such as '*.learning_rate' (repeatable)")
+    p.add_argument("--since", metavar="DATE", help="created at or after (ISO, UTC)")
+    p.add_argument("--until", metavar="DATE",
+                   help="created at or before (ISO, UTC; a bare date includes that day)")
+    p.add_argument("--sweep", metavar="NAME",
+                   help="in this Hydra sweep (needs [hydra] and one --namespace)")
+    p.add_argument("--invert", action="store_true",
+                   help="act on the runs in scope that do NOT match the filters")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="config-ledger", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -245,7 +383,30 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("purge-stale",
                        help="delete outputs, sidecars and index entries of stale runs")
     _add_selection(p)
+    p.add_argument("--yes", action="store_true", help="with --apply: do not ask for confirmation")
     p.set_defaults(func=_purge_stale)
+
+    p = sub.add_parser("runs", help="list the output folders of the runs a filter selects")
+    _add_filters(p)
+    p.add_argument("--json", action="store_true",
+                   help="machine-readable output: labels, created, current config")
+    p.set_defaults(func=_runs)
+
+    p = sub.add_parser("label", help="add or remove labels on the runs a filter selects")
+    _add_filters(p)
+    p.add_argument("--add", action="append", metavar="LABEL", help="label to add (repeatable)")
+    p.add_argument("--remove", action="append", metavar="LABEL",
+                   help="label to remove (repeatable)")
+    p.add_argument("--apply", action="store_true", help="make the changes (default: dry run)")
+    p.set_defaults(func=_label)
+
+    p = sub.add_parser("delete",
+                       help="delete outputs, sidecars and index entries of the runs a filter "
+                            "selects")
+    _add_filters(p)
+    p.add_argument("--apply", action="store_true", help="make the changes (default: dry run)")
+    p.add_argument("--yes", action="store_true", help="with --apply: do not ask for confirmation")
+    p.set_defaults(func=_delete)
 
     p = sub.add_parser("rebuild",
                        help="regenerate sidecars and the version index from run manifests")
