@@ -293,6 +293,12 @@ def load_sweep(ledger: Ledger, namespace: str, sweep: str,
     return SweepTable(df)
 
 
+def sweep_folder_ids(ledger: Ledger, namespace: str, sweep: str) -> set[str]:
+    """Every folder id any manifest CSV of the sweep lists (a run filter criterion; see
+    :class:`config_ledger.runs.RunFilter`)."""
+    return set(load_sweep(ledger, namespace, sweep).df[FOLDER_ID_COL])
+
+
 class SweepTable:
     """A loaded sweep manifest with grid helpers. ``df`` is one row per grid point."""
 

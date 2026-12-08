@@ -165,6 +165,55 @@ typed values. `upgrade_tree` runs bottom-up, so parents see upgraded children, t
 re-materializes the result against the live classes (defaults filled, unknown keys
 rejected). Every failing node is reported; any failure fails the whole tree.
 
+## Labels and run filters
+
+Issue #7 replaced "mark favorite / trash" (#5) with a generic mechanism: labels on runs, and
+three actions (search, label, delete) over the runs a filter selects.
+
+- **Labels live in the run manifest**, a sorted list, never in sidecars or the version index.
+  Sidecars are insert-only, and index status describes one config of a run under one version;
+  a label describes the whole run and must change freely. Keeping them apart means no
+  interaction with `fresh/stale/migrated` and nothing to restore on `rebuild` (it reads
+  manifests). Writes go through the same busy-retry read-modify-write as the hash
+  registration (`update_run_manifest`), with the same caveat: two writers changing different
+  things in the same instant can lose one update. Labeling is rare and manual.
+- **Run-time labels** come from a top-level `run_labels` key (any mapping config, not only
+  Hydra; loose top-level keys are already invisible to identity) plus the
+  `additional_run_labels` argument, merged in the same manifest write that registers the hash.
+  They only add: removing one from the config doesn't remove it from existing runs. A label
+  already present warns, reruns included: a false positive is better than a missed one, and
+  warnings don't block.
+- **Validation.** Letters, digits, `_`, `-` and inner spaces, so labels never collide with JSON
+  or shell syntax.
+- **`created`.** Nothing stored a reliable creation date: sidecars and index entries get a new
+  `created` on `rebuild`. The manifest now records `created` on first write and never changes
+  it. Older runs fall back to the earliest `created` of their index entries, else of their
+  sidecars (runs without versioned classes have no index entries).
+- **Enumerating runs.** The ledger had no list of output folders: sidecars store only
+  `folder_id`, and only index entries store `output_folder`, so runs whose config has no
+  versioned class were invisible. Storing the path in sidecars was rejected: they are
+  insert-only, so a path could never be corrected after the outputs move, it would duplicate
+  across every hash of an upgraded run, and it would turn the "one parent dir per namespace"
+  convention into data that can disagree with what callers pass. Instead each namespace
+  records the *parent dirs* it creates folders in, one insert-only file per dir under
+  `<root>/<namespace>/_output_dirs/` (claimed with `os.link()`, so concurrent first runs in
+  different dirs cannot lose each other, unlike one mutable JSON set). Listing is one
+  `listdir` per parent dir, plus the parent dirs of index entries for older namespaces;
+  `rebuild --apply` records dirs of what it finds. A folder counts if its manifest names the
+  namespace and its own `folder_id`. `--root` replaces this with a recursive walk.
+- **Filters** are ANDed. Namespaces and roots are scope; `--invert` negates only the criteria,
+  so "keep only favorites" in one namespace never touches another. `--target/--version` match
+  the run's *current* config (the manifest's latest row), so an upgraded run is not listed as an
+  old-version run. `--where` compares the encoded row strings, or parses numbers for a range; a
+  run lacking the key never matches. `--sweep` (Hydra extra) reads the sweep manifest's
+  folder ids through a lazy import, so the core stays stdlib-only. `RunFilter` is built from
+  plain values so a later issue (#8) can load it from JSON.
+- **Delete** reuses `purge-stale`'s order (sidecars, folder, index entries) so an interrupted
+  delete can be finished, and keeps sweep CSVs as history. Every command that deletes runs
+  (`delete`, `purge-stale`) asks for confirmation on `--apply`; `--yes` is for scripts.
+- **Out of scope: downstream runs.** Deleting a `train` run leaves the `evaluate` runs that
+  consumed it; the ledger records no links between namespaces.
+
 ## What is identity, declared three ways
 
 | Mechanism | Scope | Use |

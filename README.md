@@ -205,6 +205,58 @@ config-ledger dump-configs --setup my_app.configs:register --out conf [--check]
 From Python, call `config_ledger.hydra.dump.dump_config_store(entries, "conf")` with
 `(group, name)` pairs, or with `capture_registrations(register)`.
 
+### Labeling, searching and cleaning up runs
+
+Runs can carry free-form **labels** (`favorite`, `trash`, `lr sweep 2`, ...: letters, digits,
+`_`, `-` and inner spaces). They live in each run's `run_manifest.json`, never in the version
+index, so they don't interact with `fresh` / `stale` / `migrated`, and they survive `rebuild`.
+Attach them when the run starts, from a top-level `run_labels` key in the config (execution
+control, so not identity) and/or the `additional_run_labels` argument, which adds to it:
+
+```python
+folder, entry = ledger.resolve_output_folder("train", outputs, cfg,
+                                             additional_run_labels=["baseline"])
+```
+
+Labels are only ever added this way: removing one from the config leaves existing runs alone.
+A label the run already has (a rerun, say) gives a `LabelWarning` and is left as is.
+
+Three commands act on the runs a filter selects, or with `--invert` on the runs in scope it
+does *not* select:
+
+```bash
+config-ledger runs   --ledger $LEDGER --namespace train --any-label favorite --json
+config-ledger label  --ledger $LEDGER --where 'Trainer.learning_rate=0.1,0.2' --add favorite [--apply]
+config-ledger label  --ledger $LEDGER --every-label favorite --remove trash [--apply]
+config-ledger delete --ledger $LEDGER --namespace train --every-label favorite --invert [--apply]
+```
+
+| Filter | Selects runs that |
+|---|---|
+| `--namespace NS` | are in NS (scope, not negated by `--invert`; default: all) |
+| `--root DIR` | are found walking DIR (scope; replaces the namespace's recorded output dirs) |
+| `--every-label L` / `--any-label L` / `--no-label L` | have all / at least one / none of these labels |
+| `--target T [--version V]` | have a current config using class T (at version V); an upgraded run matches only its live version |
+| `--where KEY=v1,v2` | have a row value in the list, compared as the stored string |
+| `--where KEY=lo:hi` | have a numeric row value in `[lo, hi]`; either end may be left out |
+| `--since D` / `--until D` | were created in that range (ISO date or datetime, UTC, inclusive) |
+| `--sweep NAME` | are in that Hydra sweep's manifest (extra `[hydra]`, needs one `--namespace`) |
+
+Filters are ANDed, every one is repeatable. `KEY` is a flat row key such as
+`Method.trainer.learning_rate` or an `fnmatch` glob such as `*.learning_rate` (a run matches if
+any matching key does). `label` and `delete` are dry runs without `--apply`. `delete --apply`
+(and `purge-stale --apply`) lists the runs and asks for confirmation; `--yes` skips the prompt.
+A label already present (on `--add`) or absent (on `--remove`) prints a warning and is skipped.
+From Python: `config_ledger.runs.find_runs / label_runs / delete_runs` with a `RunFilter`.
+
+To list runs without knowing where the outputs are, each namespace records the parent dirs it
+created folders in (`<root>/<namespace>/_output_dirs/`). Runs of namespaces older than that
+are found through the version index; `config-ledger rebuild --apply` records their dirs.
+
+`delete` removes a run's output folder, sidecars and index entries, like `purge-stale`. The
+ledger does not know which downstream runs (say `evaluate` runs) consumed a deleted run's
+outputs, so those are left alone: check before deleting upstream runs.
+
 `examples/toy_mlp/` is a complete three-stage pipeline (train, evaluate, aggregate) on a
 numpy MLP that runs in about a minute with the local executor; `bash examples/toy_mlp/run_example.sh`.
 
@@ -216,7 +268,8 @@ numpy MLP that runs in about a minute with the local executor; `bash examples/to
 | **materialized tree** | The same values as nested plain JSON, stored with every run so that `upgrade_config` gets real values. |
 | **namespace** | The stage that owns the outputs (`train`, `evaluate`). The same config may own one folder per namespace. Always passed explicitly. |
 | **sidecar** | `<root>/<namespace>/<hash[:2]>/<hash>.json`, insert-only. Existence means "this identity owns this folder", not "the run finished". |
-| **run manifest** | `run_manifest.json` inside each output folder listing every hash that resolves to it, with the row and tree of each; `config-ledger rebuild` regenerates the ledger from these. |
+| **run manifest** | `run_manifest.json` inside each output folder listing every hash that resolves to it, with the row and tree of each, plus the run's `labels` and `created`; `config-ledger rebuild` regenerates the ledger from these. |
+| **label** | A free-form tag on a run (`favorite`), stored in its run manifest; used by the `runs` / `label` / `delete` filters. |
 | **sweep manifest** | `<root>/sweeps/<namespace>/<sweep>/<timestamp>.csv`: every sweeper param (and, with `overrides_to_manifest`, every other job override) plus `folder_id`, one row per grid point. |
 | **version index** | `<root>/<namespace>/_versions/<_target_>/<version>/{fresh,stale,migrated}/<folder_id>.json`: every run under every `(class, version)` it uses. Status belongs to that one config of the run. |
 
