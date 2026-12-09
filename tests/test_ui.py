@@ -263,3 +263,74 @@ def test_cli_port_in_use(ledger, capsys):
         port = busy.server_address[1]
         assert main(["ui", "--ledger", str(ledger.root), "--port", str(port)]) == 2
     assert "cannot listen" in capsys.readouterr().err
+
+
+# --- scan progress (issue #14) ---------------------------------------------------------------
+
+
+def test_iter_runs_progress_known_total(ledger, tmp_path):
+    for seed in range(3):
+        _run(ledger, tmp_path, seed=seed)
+    calls = []
+    found = list(r.iter_runs(ledger, progress=lambda d, t: calls.append((d, t))))
+    assert len(found) == 3
+    totals = {t for _, t in calls}
+    assert len(totals) == 1 and None not in totals
+    done = [d for d, _ in calls]
+    assert done[0] == 0 and done == sorted(done) and done[-1] == totals.pop()
+
+
+def test_iter_runs_progress_unknown_total_with_roots(ledger, tmp_path):
+    _run(ledger, tmp_path)
+    calls = []
+    found = list(r.iter_runs(ledger, roots=[tmp_path], progress=lambda d, t: calls.append((d, t))))
+    assert len(found) == 1
+    assert calls[0] == (0, None) and all(t is None for _, t in calls)
+    assert [d for d, _ in calls] == sorted(d for d, _ in calls) and calls[-1][0] >= 1
+
+
+def test_refresh_reports_progress(ledger, tmp_path):
+    for seed in range(3):
+        _run(ledger, tmp_path, seed=seed)
+    cache = RunCache(ledger)
+    seen = []
+    cache.refresh(lambda p: seen.append(dict(p)))
+    assert {p["phase"] for p in seen} == {"scanning", "dates"}
+    assert seen[-1]["phase"] == "dates" and seen[-1]["done"] == seen[-1]["total"] == 3
+    assert all(p["running"] for p in seen)
+    assert cache.progress() == {"running": False}
+
+
+def test_refresh_failure_clears_progress(ledger, monkeypatch):
+    cache = RunCache(ledger)
+    monkeypatch.setattr("config_ledger.ui.iter_runs",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("boom")))
+    with pytest.raises(OSError, match="boom"):
+        cache.refresh()
+    assert cache.progress() == {"running": False}
+
+
+def test_status_endpoint(ui):
+    assert _request(ui, "/api/refresh/status", token=None)[0] == 403
+    status, _, body = _request(ui, "/api/refresh/status")
+    assert status == 200 and json.loads(body) == {"running": False}
+
+
+def test_status_reports_scan_in_flight(ui, ledger, tmp_path, monkeypatch):
+    _run(ledger, tmp_path)
+    started, release = threading.Event(), threading.Event()
+    original = r.RunInfo.created_at
+
+    def slow(self):
+        started.set()
+        release.wait(5)
+        return original(self)
+
+    monkeypatch.setattr(r.RunInfo, "created_at", slow)
+    worker = threading.Thread(target=_request, args=(ui, "/api/refresh", {}))
+    worker.start()
+    assert started.wait(5)
+    status = json.loads(_request(ui, "/api/refresh/status")[2])
+    release.set()
+    worker.join(5)
+    assert status["running"] and status["phase"] == "dates" and status["total"] == 1
