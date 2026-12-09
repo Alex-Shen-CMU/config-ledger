@@ -257,6 +257,22 @@ are found through the version index; `config-ledger rebuild --apply` records the
 ledger does not know which downstream runs (say `evaluate` runs) consumed a deleted run's
 outputs, so those are left alone: check before deleting upstream runs.
 
+To browse runs in a web browser, start the read-only run browser. It has no dependencies
+beyond the core.
+
+```bash
+config-ledger ui --ledger $LEDGER [--namespace NS ...] [--root DIR ...] [--port 8765]
+# on a laptop, for a server on a cluster login node:
+ssh -L 8765:localhost:8765 <login-node>    # then open the printed http://127.0.0.1:8765/?token=...
+```
+
+The page offers the same filters as `runs`. Each match shows its namespace, folder id, output
+folder, creation date, labels, versioned configs (`Class @ version`) and config hashes; click a
+row for its full flat config. **Export JSON** downloads the matches in the format
+`runs --json` prints. The server scans once at startup and searches that scan; **Refresh**
+rescans. It listens on `127.0.0.1` only. Every request needs the random token in the printed
+URL (afterwards a session cookie), so other users of a shared login node can't use it.
+
 `examples/toy_mlp/` is a complete three-stage pipeline (train, evaluate, aggregate) on a
 numpy MLP that runs in about a minute with the local executor; `bash examples/toy_mlp/run_example.sh`.
 

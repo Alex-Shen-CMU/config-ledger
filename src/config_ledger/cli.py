@@ -10,6 +10,8 @@
     config-ledger label        --ledger <root> [filters] [--invert] (--add L | --remove L)...
                                [--apply]
     config-ledger delete       --ledger <root> [filters] [--invert] [--apply [--yes]]
+    config-ledger ui           --ledger <root> [--namespace NS ...] [--root DIR ...]
+                               [--host H] [--port P]
     config-ledger rebuild      --ledger <root> --root <outputs> [--root ...] [--namespace NS ...]
                                [--apply]
     config-ledger dump-configs --setup MODULE:FUNC [--setup ...] --out DIR [--check]
@@ -27,6 +29,11 @@ scope it does not select). Filters, ANDed: ``[--namespace NS ...] [--root DIR ..
 (flat row key or glob; repeatable), ``--since DATE`` / ``--until DATE`` (creation time, ISO,
 UTC, inclusive), ``--sweep NAME`` (extra ``[hydra]``, one ``--namespace``). Anything that
 deletes runs asks for confirmation unless ``--yes``. See :mod:`config_ledger.runs`.
+
+``ui`` serves a read-only browser page for searching runs with the same filters, and exporting
+the matches as ``runs --json`` does, from a cached scan (a Refresh button rescans). It listens
+on 127.0.0.1:8765 by default and prints a URL with a random session token; from a laptop,
+``ssh -L 8765:localhost:8765 <host>`` first. See :mod:`config_ledger.ui`.
 
 ``rebuild`` regenerates sidecars and version index entries from the ``run_manifest.json`` files
 under the output roots, after losing the ledger or moving it or the outputs. It never
@@ -48,6 +55,7 @@ every ``--pythonpath`` are importable, so ``_target_`` classes of the project re
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import sys
@@ -207,6 +215,20 @@ def _delete(args: argparse.Namespace, ledger: Ledger, run_filter: runs.RunFilter
         return 1
     outcomes = runs.delete_runs(ledger, run_filter, apply=args.apply, **kwargs)
     _print_outcomes(outcomes, args.apply, {runs.WOULD_DELETE})
+    return 0
+
+
+def _ui(args: argparse.Namespace) -> int:
+    from config_ledger.ui import serve
+
+    try:
+        serve(Ledger(args.ledger), namespaces=args.namespace or (), roots=args.root or (),
+              host=args.host, port=args.port, verbose=args.verbose)
+    except OSError as exc:  # port in use, bad host
+        print(f"config-ledger ui: cannot listen on {args.host}:{args.port}: {exc}"
+              + (" (another server running? pick one with --port)"
+                 if getattr(exc, "errno", None) == errno.EADDRINUSE else ""), file=sys.stderr)
+        return 2
     return 0
 
 
@@ -407,6 +429,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--apply", action="store_true", help="make the changes (default: dry run)")
     p.add_argument("--yes", action="store_true", help="with --apply: do not ask for confirmation")
     p.set_defaults(func=_delete)
+
+    p = sub.add_parser("ui", help="serve a read-only browser page to search and export runs")
+    p.add_argument("--ledger", required=True, help="ledger root directory")
+    p.add_argument("--namespace", action="append",
+                   help="only scan this namespace (repeatable; default: all)")
+    p.add_argument("--root", action="append",
+                   help="walk this dir for run manifests instead of the namespaces' recorded "
+                        "output dirs (repeatable)")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="address to listen on (default: 127.0.0.1, this machine only)")
+    p.add_argument("--port", type=int, default=8765, help="port (default: 8765)")
+    p.add_argument("--verbose", action="store_true", help="log every request")
+    p.set_defaults(func=_ui)
 
     p = sub.add_parser("rebuild",
                        help="regenerate sidecars and the version index from run manifests")

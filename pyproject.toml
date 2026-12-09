@@ -55,6 +55,9 @@ where = ["src"]
 # be installed at top level alongside `config_ledger`, hence two roots.
 include = ["config_ledger*", "hydra_plugins*"]
 
+[tool.setuptools.package-data]
+config_ledger = ["ui/index.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -m 'not e2e and not slurm'"

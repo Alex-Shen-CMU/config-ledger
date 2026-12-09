@@ -34,6 +34,7 @@ Keep one shared ledger root per cluster, outside any checkout, so every worktree
 - Sweep results: read the sweep's CSV (`config_ledger.hydra.sweeps.load_sweep`, or any CSV reader) and join on `folder_id`.
 - One config: `config-ledger lookup --config-dir <conf> --config-name <entrypoint> [--setup <module>:<fn>] [overrides] [-m]` prints the folder id, or one line per grid point with `MISSING` for misses. For an already composed config: `config-ledger lookup --ledger $LEDGER --namespace <namespace> <config.yaml|.json>`. It's read-only and never allocates. It exits 0 when a folder is found, 1 when none is and 2 on error.
 
+- To let the user browse and search runs in a web browser: `config-ledger ui --ledger $LEDGER` (read-only, port 8765; it prints a URL with a session token: give the user that URL and `ssh -L 8765:localhost:8765 <host>`).
 - Runs by label, class, value or date: `config-ledger runs --ledger $LEDGER [--namespace <namespace>] [--every-label L] [--any-label L] [--no-label L] [--target <Class> [--version V]] [--where '<Root.path.field>=v1,v2'|'<key glob>=lo:hi'] [--since D] [--until D] [--sweep <sweep>] [--invert] [--json]` prints one output folder per line.
 
 ## Labels and cleanup
