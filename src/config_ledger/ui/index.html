@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>config-ledger runs</title>
+<style>
+  :root {
+    --bg: #fbfbfa; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e2e1dc;
+    --accent: #2f5d8a; --accent-ink: #ffffff; --chip: #eef2f6; --err: #a3271f; --hover: #f3f5f8;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #1f1f1d; --ink: #e9e8e3; --muted: #9b9a93; --line: #34332f;
+            --accent: #7fa8d1; --accent-ink: #10161c; --chip: #27303a; --err: #ff8a80;
+            --hover: #262a2f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px;
+           border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .scope { color: var(--muted); font-family: ui-monospace, monospace; font-size: 12px; }
+  header .spacer { flex: 1; }
+  main { display: grid; grid-template-columns: 330px 1fr; min-height: calc(100vh - 50px); }
+  form { padding: 16px 20px; border-right: 1px solid var(--line); background: var(--panel);
+         overflow-y: auto; }
+  fieldset { border: 0; padding: 0; margin: 0 0 16px; }
+  legend { font-weight: 600; margin-bottom: 6px; font-size: 13px; }
+  label { display: block; color: var(--muted); font-size: 12px; margin: 6px 0 2px; }
+  input[type=text], input[type=date], select {
+    width: 100%; padding: 5px 7px; border: 1px solid var(--line); border-radius: 4px;
+    background: var(--bg); color: var(--ink); font: inherit; }
+  .checks { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .checks label { display: flex; gap: 4px; align-items: center; color: var(--ink);
+                  font-size: 13px; margin: 0; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .row2 > div, .where > input { min-width: 0; }
+  .where { display: grid; grid-template-columns: 1fr 1fr 24px; gap: 4px; margin-bottom: 4px; }
+  .hint { color: var(--muted); font-size: 11px; margin-top: 3px; }
+  button { font: inherit; padding: 5px 12px; border-radius: 4px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button.icon { padding: 2px 0; }
+  button:disabled { opacity: .5; cursor: default; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; position: sticky; bottom: 0;
+             background: var(--panel); padding: 10px 0; border-top: 1px solid var(--line); }
+  section { padding: 16px 20px; overflow-x: auto; }
+  .status { margin-bottom: 10px; color: var(--muted); }
+  .status.err { color: var(--err); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line);
+           vertical-align: top; }
+  th { position: sticky; top: 0; background: var(--bg); cursor: pointer; user-select: none;
+       white-space: nowrap; font-weight: 600; }
+  th .arrow { color: var(--muted); }
+  tbody tr.run { cursor: pointer; }
+  tbody tr.run:hover { background: var(--hover); }
+  .mono { font-family: ui-monospace, monospace; font-size: 12px; }
+  .path { word-break: break-all; }
+  .chip { display: inline-block; background: var(--chip); border-radius: 10px; padding: 1px 8px;
+          margin: 1px 3px 1px 0; font-size: 12px; white-space: nowrap; }
+  td.detail { background: var(--hover); padding: 10px 16px; }
+  .detail input { max-width: 320px; margin-bottom: 8px; }
+  .detail table td { border: 0; padding: 1px 12px 1px 0; }
+  .detail table td:first-child { color: var(--muted); }
+  .empty { color: var(--muted); padding: 24px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>config-ledger runs</h1>
+  <span class="scope" id="scope"></span>
+  <span class="spacer"></span>
+  <span id="scan" class="scope"></span>
+  <button type="button" id="refresh" title="Rescan the ledger for new runs and labels">Refresh</button>
+</header>
+<main>
+  <form id="query" autocomplete="off">
+    <fieldset>
+      <legend>Namespaces</legend>
+      <div class="checks" id="namespaces"></div>
+      <div class="hint">None checked: all. Scope only, never inverted.</div>
+    </fieldset>
+    <fieldset>
+      <legend>Labels</legend>
+      <label for="every_labels">has every</label>
+      <input type="text" id="every_labels" list="label-list" placeholder="favorite, baseline">
+      <label for="any_labels">has any</label>
+      <input type="text" id="any_labels" list="label-list">
+      <label for="no_labels">has none</label>
+      <input type="text" id="no_labels" list="label-list" placeholder="trash">
+      <div class="hint">Comma-separated.</div>
+    </fieldset>
+    <fieldset>
+      <legend>Config class</legend>
+      <label for="targets">class (_target_ or class name)</label>
+      <input type="text" id="targets" list="target-list">
+      <label for="versions">version (chain or leaf number)</label>
+      <input type="text" id="versions" list="version-list">
+      <div class="hint">Comma-separated; the run's current config.</div>
+    </fieldset>
+    <fieldset>
+      <legend>Config values</legend>
+      <div id="where-rows"></div>
+      <button type="button" id="add-where">+ value filter</button>
+      <div class="hint">Key: flat row key or glob (<span class="mono">*.learning_rate</span>).
+        Value: <span class="mono">v1,v2</span> or numeric range <span class="mono">lo:hi</span>.</div>
+    </fieldset>
+    <fieldset>
+      <legend>Created (UTC)</legend>
+      <div class="row2">
+        <div><label for="since">from</label><input type="date" id="since"></div>
+        <div><label for="until">through</label><input type="date" id="until"></div>
+      </div>
+    </fieldset>
+    <fieldset id="sweep-set">
+      <legend>Sweep</legend>
+      <select id="sweep"><option value="">(any)</option></select>
+      <div class="hint" id="sweep-hint"></div>
+    </fieldset>
+    <fieldset>
+      <div class="checks"><label><input type="checkbox" id="invert"> invert: runs in scope that do
+        <b>not</b> match</label></div>
+    </fieldset>
+    <div class="actions">
+      <button type="submit" class="primary">Search</button>
+      <button type="button" id="export" disabled>Export JSON</button>
+      <button type="button" id="clear">Clear</button>
+    </div>
+  </form>
+  <section>
+    <div class="status" id="status">Loading…</div>
+    <table id="results" hidden>
+      <thead><tr id="head"></tr></thead>
+      <tbody id="body"></tbody>
+    </table>
+  </section>
+</main>
+<datalist id="label-list"></datalist>
+<datalist id="target-list"></datalist>
+<datalist id="version-list"></datalist>
+<datalist id="key-list"></datalist>
+<script>
+"use strict";
+// The session cookie is set; keep the token out of the address bar and history.
+if (location.search) history.replaceState(null, "", location.pathname);
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") node.className = v;
+    else if (k in node && k !== "list") node[k] = v;  // input.list is read-only
+    else node.setAttribute(k, v);
+  }
+  for (const c of children) if (c != null) node.append(c);
+  return node;
+};
+const shortName = (target) => target.split(".").pop();
+
+let meta = null, results = [], lastQuery = null, sort = { key: "created", dir: -1 };
+
+async function api(path, body) {
+  const init = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const resp = await fetch(path, { credentials: "same-origin", ...init });
+  const text = await resp.text();
+  let data; try { data = JSON.parse(text); } catch { data = text; }
+  if (!resp.ok) throw new Error((data && data.error) || `${resp.status} ${resp.statusText}`);
+  return data;
+}
+
+function setStatus(text, err = false) {
+  $("status").textContent = text;
+  $("status").className = "status" + (err ? " err" : "");
+}
+
+function fillDatalist(id, values) {
+  $(id).replaceChildren(...values.map((v) => el("option", { value: v })));
+}
+
+function applyMeta(m) {
+  meta = m;
+  $("scope").textContent = m.ledger + (m.roots.length ? `  (roots: ${m.roots.join(", ")})` : "");
+  $("scan").textContent = `scanned ${m.scanned_at.replace("T", " ").replace("+00:00", " UTC")}`
+    + ` · ${m.count} run(s) · ${m.scan_seconds}s`;
+  const checked = new Set(selectedNamespaces());
+  $("namespaces").replaceChildren(...m.namespaces.map((ns) => el("label", {},
+    el("input", { type: "checkbox", value: ns, checked: checked.has(ns), onchange: updateSweeps }),
+    ns)));
+  fillDatalist("label-list", m.labels);
+  const targets = new Set();
+  for (const c of m.classes) { targets.add(c.target); targets.add(shortName(c.target)); }
+  fillDatalist("target-list", [...targets].sort());
+  fillDatalist("version-list", [...new Set(m.classes.map((c) => c.version))].sort());
+  fillDatalist("key-list", m.keys);
+  updateSweeps();
+}
+
+function selectedNamespaces() {
+  return [...document.querySelectorAll("#namespaces input:checked")].map((i) => i.value);
+}
+
+function updateSweeps() {
+  const select = $("sweep"), previous = select.value, ns = selectedNamespaces();
+  let hint = "", names = [];
+  if (!meta.sweep_available) hint = "Needs the [hydra] extra.";
+  else if (ns.length !== 1) hint = "Check exactly one namespace.";
+  else { names = meta.sweeps[ns[0]] || []; if (!names.length) hint = "No sweeps recorded."; }
+  select.replaceChildren(el("option", { value: "" }, "(any)"),
+    ...names.map((n) => el("option", { value: n, selected: n === previous }, n)));
+  select.disabled = !names.length;
+  $("sweep-hint").textContent = hint;
+}
+
+function addWhere(key = "", value = "") {
+  const row = el("div", { class: "where" },
+    el("input", { type: "text", placeholder: "key", value: key, list: "key-list", class: "mono" }),
+    el("input", { type: "text", placeholder: "values or lo:hi", value: value, class: "mono" }),
+    el("button", { type: "button", class: "icon", title: "Remove", onclick: () => row.remove() },
+      "×"));
+  $("where-rows").append(row);
+}
+
+const splitList = (text) => text.split(",").map((s) => s.trim()).filter(Boolean);
+
+function buildQuery() {
+  const where = [];
+  for (const row of document.querySelectorAll("#where-rows .where")) {
+    const [key, value] = [...row.querySelectorAll("input")].map((i) => i.value.trim());
+    if (!key && !value) continue;
+    if (!key) throw new Error("a value filter has no key");
+    where.push(`${key}=${value}`);
+  }
+  const query = {
+    namespaces: selectedNamespaces(),
+    every_labels: splitList($("every_labels").value),
+    any_labels: splitList($("any_labels").value),
+    no_labels: splitList($("no_labels").value),
+    targets: splitList($("targets").value),
+    versions: splitList($("versions").value),
+    where, since: $("since").value || null, until: $("until").value || null,
+    invert: $("invert").checked,
+  };
+  if (!$("sweep").disabled && $("sweep").value) query.sweep = $("sweep").value;
+  return query;
+}
+
+async function search(event) {
+  if (event) event.preventDefault();
+  let query;
+  try { query = buildQuery(); } catch (e) { setStatus(e.message, true); return; }
+  setStatus("Searching…");
+  try {
+    const data = await api("/api/search", query);
+    results = data.runs; lastQuery = query;
+    $("export").disabled = false;
+    setStatus(`${data.count} run(s) match` + (query.invert ? " (inverted)" : "")
+      + ` · as of the scan at ${data.scanned_at.replace("T", " ").replace("+00:00", " UTC")}`);
+    render();
+  } catch (e) { setStatus(e.message, true); }
+}
+
+const COLUMNS = [
+  { key: "namespace", title: "Namespace", value: (r) => r.namespace },
+  { key: "folder_id", title: "Folder id", value: (r) => r.folder_id, mono: true },
+  { key: "created", title: "Created (UTC)", value: (r) => r.created || "",
+    show: (r) => r.created ? r.created.replace("T", " ").replace(/(\.\d+)?\+00:00$/, "") : "—" },
+  { key: "labels", title: "Labels", value: (r) => r.labels.join(","),
+    show: (r) => chips(r.labels) },
+  { key: "versioned", title: "Versioned configs", value: (r) => versionText(r),
+    show: (r) => chips(r.versioned_configs.map((v) => `${shortName(v.target)} @ ${v.version}`),
+      r.versioned_configs.map((v) => `${v.target} @ ${v.version}\nat: ${v.prefixes.join(", ")}`)) },
+  { key: "output_folder", title: "Output folder", value: (r) => r.output_folder,
+    mono: true, path: true },
+  { key: "config_hashes", title: "Config hashes", value: (r) => r.config_hashes.join(" "),
+    show: (r) => el("span", { title: r.config_hashes.join("\n") },
+      r.config_hashes.map((h) => h.slice(0, 10)).join(" ")), mono: true },
+];
+const versionText = (r) => r.versioned_configs.map((v) => `${v.target}@${v.version}`).join(" ");
+
+function chips(items, titles = []) {
+  const span = el("span");
+  items.forEach((t, i) => span.append(el("span", { class: "chip", title: titles[i] || t }, t)));
+  return span;
+}
+
+function render() {
+  $("head").replaceChildren(...COLUMNS.map((c) => el("th", {
+    onclick: () => { sort = { key: c.key, dir: sort.key === c.key ? -sort.dir : 1 }; render(); },
+  }, c.title, el("span", { class: "arrow" }, sort.key === c.key ? (sort.dir > 0 ? " ▲" : " ▼") : ""))));
+  const col = COLUMNS.find((c) => c.key === sort.key);
+  const rows = [...results].sort((a, b) =>
+    sort.dir * col.value(a).localeCompare(col.value(b), undefined, { numeric: true }));
+  const body = $("body");
+  body.replaceChildren();
+  for (const r of rows) {
+    const tr = el("tr", { class: "run", title: "Click for the full config" });
+    for (const c of COLUMNS) {
+      const content = c.show ? c.show(r) : c.value(r);
+      tr.append(el("td", { class: (c.mono ? "mono " : "") + (c.path ? "path" : "") }, content));
+    }
+    tr.onclick = () => toggleDetail(tr, r);
+    body.append(tr);
+  }
+  $("results").hidden = !rows.length;
+}
+
+function toggleDetail(tr, r) {
+  const next = tr.nextElementSibling;
+  if (next && next.classList.contains("detail-row")) { next.remove(); return; }
+  const keys = Object.keys(r.config).sort();
+  const table = el("table", { class: "mono" });
+  const filter = el("input", { type: "text", placeholder: "filter keys…" });
+  const fill = () => {
+    const needle = filter.value.toLowerCase();
+    table.replaceChildren(...keys.filter((k) => k.toLowerCase().includes(needle)).map((k) =>
+      el("tr", {}, el("td", {}, k), el("td", {}, r.config[k]))));
+  };
+  filter.oninput = fill; fill();
+  const td = el("td", { class: "detail", colSpan: COLUMNS.length },
+    el("div", { class: "hint" }, `${keys.length} config value(s) of ${r.namespace}/${r.folder_id}`),
+    filter, table);
+  tr.after(el("tr", { class: "detail-row" }, td));
+  filter.focus();
+}
+
+async function exportJson() {
+  if (!lastQuery) return;
+  try {
+    const resp = await fetch("/api/export", { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(lastQuery) });
+    if (!resp.ok) throw new Error((await resp.json()).error);
+    const name = (resp.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/);
+    const url = URL.createObjectURL(await resp.blob());
+    const a = el("a", { href: url, download: name ? name[1] : "runs.json" });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) { setStatus(`Export failed: ${e.message}`, true); }
+}
+
+async function refresh() {
+  $("refresh").disabled = true;
+  setStatus("Rescanning…");
+  try {
+    applyMeta(await api("/api/refresh", {}));
+    if (lastQuery) await search(); else setStatus("Rescanned. Search to list runs.");
+  } catch (e) { setStatus(e.message, true); }
+  finally { $("refresh").disabled = false; }
+}
+
+function clearForm() {
+  // (a control with id "reset" would shadow form.reset)
+  $("query").reset();
+  $("where-rows").replaceChildren();
+  addWhere();
+  updateSweeps();
+}
+
+$("query").addEventListener("submit", search);
+$("add-where").onclick = () => addWhere();
+$("export").onclick = exportJson;
+$("refresh").onclick = refresh;
+$("clear").onclick = clearForm;
+addWhere();
+
+api("/api/meta").then((m) => { applyMeta(m); search(); })
+  .catch((e) => setStatus(e.message, true));
+</script>
+</body>
+</html>

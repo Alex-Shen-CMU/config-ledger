@@ -34,7 +34,7 @@ import fnmatch
 import os
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -195,6 +195,59 @@ class RunFilter:
             if self.until is not None and created >= self.until:
                 return False
         return self.sweep_folder_ids is None or run.folder_id in self.sweep_folder_ids
+
+    def to_json(self) -> dict[str, Any]:
+        """Plain JSON values; :meth:`from_json` reads it back to an equal filter."""
+        def date(value: datetime | None) -> str | None:
+            return None if value is None else value.isoformat()
+
+        return {"namespaces": list(self.namespaces), "every_labels": list(self.every_labels),
+                "any_labels": list(self.any_labels), "no_labels": list(self.no_labels),
+                "targets": list(self.targets), "versions": list(self.versions),
+                "where": [w.to_json() for w in self.where],
+                "since": date(self.since), "until": date(self.until),
+                "sweep_folder_ids": (None if self.sweep_folder_ids is None
+                                     else sorted(self.sweep_folder_ids))}
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> RunFilter:
+        """A filter from :meth:`to_json` output, or from hand-written JSON: every key is
+        optional, a ``where`` item may also be a ``KEY=...`` string (:func:`parse_where`), and
+        ``since`` / ``until`` are ISO strings read like the CLI's (a bare ``until`` date
+        includes that day). Unknown keys raise ``ValueError``."""
+        unknown = set(data) - {f.name for f in fields(cls)}
+        if unknown:
+            raise ValueError(f"unknown run filter key(s): {', '.join(sorted(unknown))}")
+
+        def strings(key: str) -> tuple[str, ...]:
+            value = data.get(key) or ()
+            if isinstance(value, str) or not all(isinstance(v, str) for v in value):
+                raise ValueError(f"run filter {key!r} must be a list of strings")
+            return tuple(value)
+
+        def where(item: Any) -> Where:
+            if isinstance(item, str):
+                return parse_where(item)
+            if not isinstance(item, Mapping) or not isinstance(item.get("key"), str):
+                raise ValueError(f"run filter 'where' item must be KEY=... or an object with "
+                                 f"a 'key', got {item!r}")
+            if "values" in item:
+                return Where(item["key"], values=tuple(str(v) for v in item["values"]))
+            low, high = item.get("low"), item.get("high")
+            return Where(item["key"], low=None if low is None else float(low),
+                         high=None if high is None else float(high))
+
+        def date(key: str, end: bool = False) -> datetime | None:
+            value = data.get(key)
+            return parse_date(value, end=end) if value else None
+
+        sweep_ids = data.get("sweep_folder_ids")
+        return cls(namespaces=strings("namespaces"), every_labels=strings("every_labels"),
+                   any_labels=strings("any_labels"), no_labels=strings("no_labels"),
+                   targets=strings("targets"), versions=strings("versions"),
+                   where=tuple(where(item) for item in data.get("where") or ()),
+                   since=date("since"), until=date("until", end=True),
+                   sweep_folder_ids=None if sweep_ids is None else frozenset(sweep_ids))
 
 
 @dataclass

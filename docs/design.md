@@ -207,12 +207,42 @@ three actions (search, label, delete) over the runs a filter selects.
   old-version run. `--where` compares the encoded row strings, or parses numbers for a range; a
   run lacking the key never matches. `--sweep` (Hydra extra) reads the sweep manifest's
   folder ids through a lazy import, so the core stays stdlib-only. `RunFilter` is built from
-  plain values so a later issue (#8) can load it from JSON.
+  plain values so a later issue (#8) can load it from JSON. `RunFilter.to_json` /
+  `from_json` (added for the UI, #6) are that serialization; #8 adds the filter files.
 - **Delete** reuses `purge-stale`'s order (sidecars, folder, index entries) so an interrupted
   delete can be finished, and keeps sweep CSVs as history. Every command that deletes runs
   (`delete`, `purge-stale`) asks for confirmation on `--apply`; `--yes` is for scripts.
 - **Out of scope: downstream runs.** Deleting a `train` run leaves the `evaluate` runs that
   consumed it; the ledger records no links between namespaces.
+
+### The run browser (`config-ledger ui`, issue #6)
+
+A read-only page for searching runs with the same filters and exporting the matches.
+
+- **A stdlib server, not Streamlit (or TensorBoard / W&B).** TensorBoard can't act on runs;
+  W&B and MLflow would mirror every run into a second store, so labels would have two sources
+  of truth, and the core stands alone without a database. Streamlit was the quickest UI, but
+  the server needs a token check on every request, which Streamlit has no hook for, and
+  Streamlit reruns the whole script on every click. `http.server` plus one hand-written
+  HTML/JS file (no CDN, works offline) adds no dependency, so it lives in core
+  (`config_ledger.ui`) with no extra.
+- **No filtering logic of its own.** A query is `RunFilter.from_json` input plus `invert` and
+  `sweep`, and the server runs `RunFilter.matches` on the cached runs, so the UI and
+  `config-ledger runs` can't disagree. Export is `RunInfo.to_json`, byte for byte what
+  `runs --json` prints.
+- **Cache with explicit refresh.** Reading every `run_manifest.json` over NFS can take
+  seconds, so the scan runs once at startup, with creation dates resolved there. After that,
+  only the Refresh button rescans (sweep CSVs are still read per search). The scan's scope
+  (`--namespace` / `--root`) is fixed at launch: the browser can't point the server at other
+  directories.
+- **Shared login nodes.** Any local user can connect to a port on `127.0.0.1`, so every
+  request needs a random session token. It is printed once in the URL, never passed as an
+  argument (so it doesn't show in `ps`), and stored in an `HttpOnly; SameSite=Strict` cookie
+  named per port. The page itself, not a redirect, strips the token from the address bar,
+  because browsers may withhold a Strict cookie after a redirect that started with a
+  cross-site click. The `Host` header must be a loopback name (any port, so
+  `ssh -L 9000:localhost:8765` works), to block DNS rebinding. POST bodies must be JSON, so a
+  cross-site form can't post. The UI never writes; labeling from the UI is a follow-up.
 
 ## What is identity, declared three ways
 
