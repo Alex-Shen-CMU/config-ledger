@@ -10,7 +10,9 @@ A stdlib :class:`~http.server.ThreadingHTTPServer` serves one self-contained pag
   :meth:`~config_ledger.runs.RunInfo.to_json` plus ``versioned_configs``.
 * ``POST /api/export``: the same query; the matches exactly as ``config-ledger runs --json``
   prints them, as a download.
-* ``POST /api/refresh``: rescan.
+* ``POST /api/refresh``: rescan (answers when done, with the new meta).
+* ``GET /api/refresh/status``: progress of the scan in flight, if any (see
+  :meth:`RunCache.progress`); poll it while ``POST /api/refresh`` is pending.
 
 A query is :meth:`RunFilter.from_json <config_ledger.runs.RunFilter.from_json>` input (minus
 ``sweep_folder_ids``) plus ``invert`` (bool) and ``sweep`` (a sweep name; extra ``[hydra]``,
@@ -26,7 +28,7 @@ it sets. Requests whose ``Host`` is not a loopback name or the bound host are re
 rebinding); API ``POST`` bodies must be ``application/json`` (no cross-site form posts). The UI
 never writes to the ledger.
 
-Status (2026-12-08): introduced (issue #6).
+Status (2026-12-09): introduced (issue #6); scan progress (issue #14).
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -80,15 +82,40 @@ class RunCache:
         self.roots = list(roots)
         self._lock = threading.Lock()
         self._scan: _Scan | None = None
+        self._progress: dict[str, Any] = {"running": False}
 
-    def refresh(self) -> _Scan:
+    def progress(self) -> dict[str, Any]:
+        """The scan in flight: ``running``; and while running ``phase`` (``"scanning"`` folders,
+        then ``"dates"`` of the runs found), ``done``, ``total`` (None if not known up front),
+        ``runs`` (found so far) and ``elapsed`` seconds."""
+        return dict(self._progress)
+
+    def refresh(self, on_progress: Callable[[dict[str, Any]], None] | None = None) -> _Scan:
+        """Rescan. Calls ``on_progress`` with :meth:`progress` as the scan advances. Scans do
+        not overlap: a refresh during a scan waits, then scans again."""
         with self._lock:
             start = time.monotonic()
-            found = list(iter_runs(self.ledger, self.namespaces, self.roots))
-            for run in found:
-                run.created_at()  # resolve the fallback now, not during a search
-            self._scan = _Scan(found, datetime.now(timezone.utc), time.monotonic() - start)
-            return self._scan
+            found: list[RunInfo] = []
+
+            def report(phase: str, done: int, total: int | None) -> None:
+                self._progress = {"running": True, "phase": phase, "done": done, "total": total,
+                                  "runs": len(found), "elapsed": round(time.monotonic() - start, 1)}
+                if on_progress:
+                    on_progress(self._progress)
+
+            try:
+                for run in iter_runs(self.ledger, self.namespaces, self.roots,
+                                     progress=lambda d, t: report("scanning", d, t)):
+                    found.append(run)
+                for i, run in enumerate(found):
+                    if i % 50 == 0:
+                        report("dates", i, len(found))
+                    run.created_at()  # resolve the fallback now, not during a search
+                report("dates", len(found), len(found))
+                self._scan = _Scan(found, datetime.now(timezone.utc), time.monotonic() - start)
+                return self._scan
+            finally:
+                self._progress = {"running": False}
 
     @property
     def scan(self) -> _Scan:
@@ -265,6 +292,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.OK, _page(), "text/html; charset=utf-8", headers)
         elif path == "/api/meta":
             self._api(lambda: self.server.cache.meta())
+        elif path == "/api/refresh/status":
+            self._api(lambda: self.server.cache.progress())
         else:
             self._error(HTTPStatus.NOT_FOUND, f"no such page: {path}")
 
@@ -347,14 +376,40 @@ class UIServer(ThreadingHTTPServer):
         return f"http://{shown}:{port}/?token={self.token}"
 
 
+def _terminal_progress() -> Callable[[dict[str, Any]], None]:
+    """A progress line on stdout (rewritten in place on a terminal; just a start message
+    otherwise, so logs are not flooded)."""
+    tty = sys.stdout.isatty()
+    last = [0.0]
+    if not tty:
+        print("Scanning runs...", flush=True)
+
+    def show(p: dict[str, Any]) -> None:
+        now = time.monotonic()
+        total = p["total"]
+        if not tty or (now - last[0] < 0.1 and p["done"] != total):
+            return
+        last[0] = now
+        if p["phase"] == "scanning":
+            text = (f"Scanning runs... {p['done']}/{total} folders" if total is not None
+                    else f"Scanning runs... {p['done']} folders, {p['runs']} run(s) found")
+        else:
+            text = f"Reading creation dates... {p['done']}/{total}"
+        sys.stdout.write(f"\r\033[K{text}")
+        sys.stdout.flush()
+
+    return show
+
+
 def serve(ledger: Ledger, namespaces: Sequence[str] = (),
           roots: Sequence[str | os.PathLike[str]] = (), host: str = "127.0.0.1",
           port: int = DEFAULT_PORT, verbose: bool = False) -> None:
     """Scan, print the URL and serve until interrupted."""
     cache = RunCache(ledger, namespaces, roots)
     server = UIServer(cache, host=host, port=port, verbose=verbose)  # a busy port fails first
-    print("Scanning runs...", flush=True)
-    scan = cache.refresh()
+    scan = cache.refresh(_terminal_progress())
+    if sys.stdout.isatty():
+        sys.stdout.write("\r\033[K")
     print(f"Scanned {len(scan.runs)} run(s) in {scan.seconds:.1f}s.")
     print(f"Serving the run browser of {Path(ledger.root)} at\n\n    {server.url}\n")
     if host not in _LOOPBACK_HOSTS:

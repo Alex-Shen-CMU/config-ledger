@@ -300,16 +300,21 @@ def _candidate_folders(ledger: Ledger, namespace: str,
                 if RUN_MANIFEST_FILENAME in filenames:
                     yield Path(dirpath)
         return
+    yield from _listed_folders(ledger, namespace)
+
+
+def _listed_folders(ledger: Ledger, namespace: str) -> list[Path]:
     parents = set(ledger.output_dirs(namespace))
     parents.update(Path(e.output_folder).parent
                    for e in ledger.versions(namespace).entries() if e.output_folder)
+    folders: list[Path] = []
     for parent in sorted(parents):
         try:
             names = sorted(os.listdir(parent))
         except (FileNotFoundError, NotADirectoryError):
             continue
-        for name in names:
-            yield parent / name
+        folders.extend(parent / name for name in names)
+    return folders
 
 
 def _earliest_created(ledger: Ledger, namespace: str, folder_id: str,
@@ -325,11 +330,32 @@ def _earliest_created(ledger: Ledger, namespace: str, folder_id: str,
 
 
 def iter_runs(ledger: Ledger, namespaces: Sequence[str] = (),
-              roots: Sequence[str | os.PathLike[str]] = ()) -> Iterator[RunInfo]:
-    """Every run in scope, sorted by namespace, then by where it was found."""
-    for namespace in list(namespaces) or run_namespaces(ledger):
+              roots: Sequence[str | os.PathLike[str]] = (),
+              progress: Callable[[int, int | None], None] | None = None) -> Iterator[RunInfo]:
+    """Every run in scope, sorted by namespace, then by where it was found.
+
+    ``progress(done, total)``, if given, is called as candidate folders are examined: ``done``
+    counts those examined so far, ``total`` is how many there are, or None when that is not
+    known up front (with ``roots``, which are walked lazily). The first call is ``(0, total)``,
+    the last has ``done == total`` when it is known.
+    """
+    scope = list(namespaces) or run_namespaces(ledger)
+    listed: dict[str, list[Path]] = {}
+    total: int | None = None
+    if not roots:  # a listing is cheap, and makes the total known
+        listed = {namespace: _listed_folders(ledger, namespace) for namespace in scope}
+        total = sum(len(folders) for folders in listed.values())
+    done = 0
+    if progress:
+        progress(0, total)
+    for namespace in scope:
         seen: set[str] = set()
-        for folder in _candidate_folders(ledger, namespace, roots):
+        candidates = listed[namespace] if namespace in listed else \
+            _candidate_folders(ledger, namespace, roots)
+        for folder in candidates:
+            done += 1
+            if progress:
+                progress(done, total)
             try:
                 manifest = read_json(folder / RUN_MANIFEST_FILENAME)
             except (ValueError, NotADirectoryError):

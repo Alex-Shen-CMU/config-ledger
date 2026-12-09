@@ -73,6 +73,8 @@
   <span class="scope" id="scope"></span>
   <span class="spacer"></span>
   <span id="scan" class="scope"></span>
+  <progress id="progress" hidden></progress>
+  <span id="progress-text" class="scope" hidden></span>
   <button type="button" id="refresh" title="Rescan the ledger for new runs and labels">Refresh</button>
 </header>
 <main>
@@ -340,14 +342,34 @@ async function exportJson() {
   } catch (e) { setStatus(`Export failed: ${e.message}`, true); }
 }
 
+function showProgress(p) {
+  const bar = $("progress"), text = $("progress-text");
+  bar.hidden = text.hidden = !p || !p.running;
+  if (bar.hidden) return;
+  const known = p.total !== null && p.total !== undefined;
+  if (known) { bar.max = Math.max(p.total, 1); bar.value = p.done; } else bar.removeAttribute("value");
+  const what = p.phase === "dates" ? "dates" : "folders";
+  text.textContent = known ? `${p.done}/${p.total} ${what}` : `${p.done} folders · ${p.runs} run(s)`;
+}
+
+async function pollProgress(stop) {
+  while (!stop.done) {
+    try { showProgress(await api("/api/refresh/status")); } catch { /* the refresh reports errors */ }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  showProgress(null);
+}
+
 async function refresh() {
   $("refresh").disabled = true;
   setStatus("Rescanning…");
+  const stop = { done: false };
+  pollProgress(stop);
   try {
     applyMeta(await api("/api/refresh", {}));
     if (lastQuery) await search(); else setStatus("Rescanned. Search to list runs.");
   } catch (e) { setStatus(e.message, true); }
-  finally { $("refresh").disabled = false; }
+  finally { stop.done = true; $("refresh").disabled = false; }
 }
 
 function clearForm() {
